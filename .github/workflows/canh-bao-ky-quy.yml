@@ -1,0 +1,44 @@
+name: Cảnh báo ký quỹ Telegram
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # mỗi 10 phút (GitHub có thể chạy trễ vài phút)
+  workflow_dispatch:          # cho phép bấm chạy tay trong tab Actions
+
+concurrency:
+  group: canh-bao-ky-quy
+  cancel-in-progress: false
+
+jobs:
+  theo-doi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Lấy trạng thái lần báo trước
+        uses: actions/cache/restore@v4
+        with:
+          path: .monitor_state.json
+          key: monitor-state-${{ github.run_id }}
+          restore-keys: monitor-state-
+
+      - name: Kiểm tra tỉ lệ ký quỹ và gửi cảnh báo
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MONITOR_JSON: ${{ secrets.MONITOR_JSON }}
+        run: python monitor.py
+
+      - name: Lưu trạng thái
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .monitor_state.json
+          key: monitor-state-${{ github.run_id }}

@@ -3,21 +3,13 @@
 Chạy:  streamlit run app.py
 Dữ liệu mức ký quỹ / đặc tả HĐ nằm trong mxv_ky_quy.csv (sửa file này khi MXV đổi mức KQ).
 """
-from datetime import date
-from pathlib import Path
-
 import pandas as pd
 import streamlit as st
 
-try:
-    import yfinance as yf
-except ImportError:  # chạy được cả khi chưa cài yfinance
-    yf = None
+import core
+from core import gia_cham, ky_han_kha_dung, muc_canh_bao, noi_dung_canh_bao, tinh_tai_khoan
 
-DATA_FILE = Path(__file__).parent / "mxv_ky_quy.csv"
 MAX_ROWS = 10
-HE_SO_CA_NHAN = 1.2  # KQ cá nhân = 120% KQ ban đầu; doanh nghiệp = 100%
-SO_KY_HAN_HIEN = 8   # số kỳ hạn gần nhất hiện trong danh sách chọn
 
 NAVY, CAM, DO, DEN, XANH = "#1F3864", "#F4A300", "#E03131", "#343A40", "#2F9E44"
 
@@ -59,27 +51,15 @@ div[data-testid="stSidebar"] {{background: #F4F6FB;}}
 
 # ---------------------------------------------------------------- dữ liệu
 @st.cache_data
-def load_mxv(path: Path) -> pd.DataFrame:
-    df = pd.read_csv(path, dtype={"thang_dao_han": str, "ma_hd": str})
-    df["lai_lo_1_don_vi"] = pd.to_numeric(df["lai_lo_1_don_vi"], errors="coerce")
-    df["kq_ban_dau"] = pd.to_numeric(df["kq_ban_dau"], errors="coerce")
-    return df.set_index("ma_hd")
+def load_mxv():
+    return core.load_mxv()
 
 
-def ky_han_kha_dung(thang_dao_han: str, n: int = SO_KY_HAN_HIEN, tu_ngay: date | None = None) -> list[str]:
-    """Trả về n kỳ hạn gần nhất (MM/YYYY) tính từ tháng hiện tại, theo danh sách tháng đáo hạn."""
-    tu_ngay = tu_ngay or date.today()
-    thang_hop_le = {int(x) for x in str(thang_dao_han).split(",") if x.strip().isdigit()}
-    ket_qua, y, m = [], tu_ngay.year, tu_ngay.month
-    for _ in range(36):
-        if m in thang_hop_le:
-            ket_qua.append(f"{m:02d}/{y}")
-            if len(ket_qua) == n:
-                break
-        m += 1
-        if m > 12:
-            m, y = 1, y + 1
-    return ket_qua
+def telegram_token() -> str:
+    try:
+        return st.secrets.get("TELEGRAM_BOT_TOKEN", "")
+    except Exception:
+        return ""
 
 
 def fmt_vnd(x) -> str:
@@ -95,7 +75,7 @@ def section(title: str):
     st.markdown(f'<div class="sec">{title}</div>', unsafe_allow_html=True)
 
 
-mxv = load_mxv(DATA_FILE)
+mxv = load_mxv()
 
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
@@ -116,6 +96,17 @@ with st.sidebar:
                               format_func=lambda s: f"{s} giây" if s < 60 else f"{s // 60} phút")
         st.caption("Nguồn: Yahoo Finance, giá sở gốc (CBOT/COMEX/NYMEX/ICE US), trễ khoảng 10–15 phút. "
                    "Không phải giá chính thức của MXV. Mã LME, SGX, OSE, BMDX, ICE EU vẫn nhập tay.")
+    with st.expander("📨 Cảnh báo Telegram", expanded=False):
+        tg_bat = st.toggle("Gửi cảnh báo qua Telegram", value=False)
+        tg_chat = st.text_input("Telegram chat ID", placeholder="vd 123456789",
+                                help="Nhắn /start cho bot cảnh báo, rồi nhắn @userinfobot để lấy ID của bạn.")
+        if not telegram_token():
+            st.caption("⚠️ Chưa cài bot token (TELEGRAM_BOT_TOKEN trong Secrets của app).")
+        elif st.button("Gửi tin thử", disabled=not tg_chat):
+            ok, msg = core.gui_telegram(telegram_token(), tg_chat, "✅ Kết nối cảnh báo ký quỹ thành công.")
+            (st.success if ok else st.error)(msg)
+        st.caption("Gửi khi tỉ lệ xuống ngưỡng cam/đỏ/cháy, chỉ khi app đang mở. "
+                   "Muốn theo dõi 24/7 khi không mở app: dùng bộ theo dõi chạy nền (xem README).")
     st.caption("Mức KQ & đặc tả lấy từ `mxv_ky_quy.csv`. Khi MXV đổi mức KQ, sửa cột `kq_ban_dau`.")
 
 st.markdown(
@@ -132,42 +123,9 @@ with st.container(border=True):
     von = c3.number_input("💰 Vốn tài khoản (VND)", value=100_000_000, step=1_000_000, format="%d")
 
 # ---------------------------------------------------------------- giá thị trường
-# Mã MXV -> (mã gốc Yahoo, hậu tố sở). Mã không có ở đây thì nhập giá tay.
-YAHOO = {
-    "ZLE": ("ZL", "CBT"), "MZL": ("ZL", "CBT"), "ZSE": ("ZS", "CBT"), "XB": ("ZS", "CBT"), "MZS": ("ZS", "CBT"),
-    "ZRE": ("ZR", "CBT"), "ZME": ("ZM", "CBT"), "MZM": ("ZM", "CBT"), "ZWA": ("ZW", "CBT"), "XW": ("ZW", "CBT"),
-    "MZW": ("ZW", "CBT"), "KWE": ("KE", "CBT"), "ZCE": ("ZC", "CBT"), "XC": ("ZC", "CBT"), "MZC": ("ZC", "CBT"),
-    "SIE": ("SI", "CMX"), "MQI": ("SI", "CMX"), "SIL": ("SI", "CMX"), "SI5CO": ("SI", "CMX"),
-    "PLE": ("PL", "NYM"), "PL1NY": ("PL", "NYM"),
-    "CPE": ("HG", "CMX"), "MQC": ("HG", "CMX"), "MHG": ("HG", "CMX"), "CP2CO": ("HG", "CMX"),
-    "ALI": ("ALI", "CMX"),
-    "CTE": ("CT", "NYB"), "CCE": ("CC", "NYB"), "KCE": ("KC", "NYB"), "SBE": ("SB", "NYB"),
-}
-MA_THANG = "FGHJKMNQUVXZ"
-
-
 @st.cache_data(ttl=25, show_spinner=False)
 def lay_gia(ma: str, ky_han: str):
-    """Trả về (giá, mã Yahoo, giờ) cho đúng kỳ hạn; không có thì lấy HĐ gần nhất (=F); lỗi thì None."""
-    if yf is None or ma not in YAHOO:
-        return None
-    goc, so = YAHOO[ma]
-    thu = []
-    if "/" in ky_han:
-        m, y = ky_han.split("/")
-        thu.append(f"{goc}{MA_THANG[int(m) - 1]}{y[-2:]}.{so}")
-    thu.append(f"{goc}=F")
-    for ticker in thu:
-        try:
-            h = yf.Ticker(ticker).history(period="5d", interval="5m")
-            if h.empty:
-                h = yf.Ticker(ticker).history(period="1mo")
-            if not h.empty:
-                gio = h.index[-1].tz_convert("Asia/Ho_Chi_Minh").strftime("%H:%M %d/%m")
-                return float(h["Close"].iloc[-1]), ticker, gio
-        except Exception:
-            continue
-    return None
+    return core.lay_gia(ma, ky_han)
 
 
 # ---------------------------------------------------------------- 2 & 3: vị thế + kết quả (tự chạy lại theo chu kỳ)
@@ -233,32 +191,9 @@ def vi_the_va_ket_qua():
                                            gia_vao=gia_vao, gia_tt=gia_tt, nguon=gia[1] if gia and not nhap_tay else "Nhập tay"))
 
     # ------------------------------------------------------------ tính toán
-    rows = []
-    for v in vi_the:
-        sp = mxv.loc[v["ma"]]
-        fx = ty_gia.get(sp["tien_te"], 0)
-        kq_ca_nhan = round(sp["kq_ban_dau"] * fx * HE_SO_CA_NHAN)
-        kq_lot = kq_ca_nhan if loai_tk == "Cá nhân" else round(kq_ca_nhan / HE_SO_CA_NHAN)
-        dau = -1 if v["chieu"] == "Bán" else 1
-        tick = sp["lai_lo_1_don_vi"]
-        if pd.isna(tick):
-            lai_lo, he_so_gia = None, None  # thiếu đặc tả
-        else:
-            he_so_gia = v["so_lot"] * tick * fx          # VND khi giá đi 1 đơn vị
-            lai_lo = dau * (v["gia_tt"] - v["gia_vao"]) * he_so_gia
-        rows.append({**v, "ten": sp["ten_hang_hoa"], "don_vi_gia": sp["don_vi_gia"], "dau": dau,
-                     "he_so_gia": he_so_gia, "lai_lo": lai_lo, "kq_lot": kq_lot, "kq_yc": v["so_lot"] * kq_lot})
-
-    tong_lai_lo = sum(r["lai_lo"] or 0 for r in rows)
-    tong_kq = sum(r["kq_yc"] for r in rows)
-    ts_rong = von + tong_lai_lo
-    ti_le = ts_rong / tong_kq if tong_kq else None
-
-    def gia_cham(nguong: float, r: dict):
-        """Giá thị trường của vị thế r làm tỉ lệ chạm ngưỡng (các vị thế khác giữ nguyên giá)."""
-        if not tong_kq or not r["he_so_gia"]:
-            return None
-        return max(0.0, r["gia_tt"] + r["dau"] * (nguong * tong_kq - ts_rong) / r["he_so_gia"])
+    kq = tinh_tai_khoan(mxv, von, loai_tk, vi_the, ty_gia)
+    rows, tong_lai_lo, tong_kq, ts_rong, ti_le = (kq["rows"], kq["tong_lai_lo"], kq["tong_kq"],
+                                                  kq["ts_rong"], kq["ti_le"])
 
     # ------------------------------------------------------------ 3. kết quả
     with st.container(border=True):
@@ -266,14 +201,20 @@ def vi_the_va_ket_qua():
         if not tong_kq:
             st.info("👆 Chọn mã hợp đồng ở phần vị thế để bắt đầu tính.")
             return
-        if ti_le >= nguong_cam:
-            trang_thai, mau, icon = "AN TOÀN", XANH, "✅"
-        elif ti_le >= nguong_do:
-            trang_thai, mau, icon = "CẢNH BÁO CAM", CAM, "⚠️"
-        elif ti_le >= nguong_chay:
-            trang_thai, mau, icon = "CẢNH BÁO ĐỎ", DO, "🚨"
-        else:
-            trang_thai, mau, icon = "CHÁY – BỊ CẮT", DEN, "⛔"
+        muc = muc_canh_bao(ti_le, nguong_cam, nguong_do, nguong_chay)
+        trang_thai, icon = core.MUC[muc]
+        mau = [XANH, CAM, DO, DEN][muc]
+
+        # Telegram: báo khi xấu đi sang mức mới; về an toàn thì reset
+        if tg_bat and tg_chat and telegram_token():
+            da_bao = st.session_state.get("muc_da_bao", 0)
+            if muc > da_bao:
+                ok, _ = core.gui_telegram(telegram_token(), tg_chat, noi_dung_canh_bao(ten_kh, kq, muc, nguong_cam))
+                if ok:
+                    st.session_state.muc_da_bao = muc
+                    st.toast(f"📨 Đã gửi cảnh báo Telegram: {trang_thai}")
+            elif muc == 0:
+                st.session_state.muc_da_bao = 0
 
         left, right = st.columns([1.1, 2])
         with left:
@@ -325,12 +266,16 @@ def vi_the_va_ket_qua():
                     f'{"Thiếu đặc tả" if ll is None else fmt_vnd(ll)}</div></div>'
                     f'<div><div class="k">KQ yêu cầu (VND)</div><div class="v">{fmt_vnd(r["kq_yc"])}</div></div>'
                     f'<div><div class="k">Giá vào → Giá TT</div><div class="v">{r["gia_vao"]:,.4f} → {r["gia_tt"]:,.4f}</div></div>'
-                    f'<div><div class="k">🟠 Giá chạm CAM</div><div class="v">{fmt_gia(gia_cham(nguong_cam, r))}</div></div>'
-                    f'<div><div class="k">🔴 Giá chạm ĐỎ</div><div class="v">{fmt_gia(gia_cham(nguong_do, r))}</div></div>'
-                    f'<div><div class="k">⚫ Giá CHÁY TK</div><div class="v">{fmt_gia(gia_cham(nguong_chay, r))}</div></div>'
+                    f'<div><div class="k">🟠 Giá chạm CAM</div><div class="v">{fmt_gia(gia_cham(kq, r, nguong_cam))}</div></div>'
+                    f'<div><div class="k">🔴 Giá chạm ĐỎ</div><div class="v">{fmt_gia(gia_cham(kq, r, nguong_do))}</div></div>'
+                    f'<div><div class="k">⚫ Giá CHÁY TK</div><div class="v">{fmt_gia(gia_cham(kq, r, nguong_chay))}</div></div>'
                     f'</div></div>', unsafe_allow_html=True)
             st.write("")
         st.caption("Giá cảnh báo: tính riêng từng vị thế, các vị thế khác giữ nguyên giá hiện tại.")
+        if tg_chat and telegram_token():
+            if st.button("📤 Gửi kết quả hiện tại qua Telegram"):
+                ok, msg = core.gui_telegram(telegram_token(), tg_chat, noi_dung_canh_bao(ten_kh, kq, muc, nguong_cam))
+                (st.success if ok else st.error)(msg)
 
 
 vi_the_va_ket_qua()
