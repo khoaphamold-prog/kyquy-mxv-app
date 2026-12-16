@@ -9,6 +9,11 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+try:
+    import yfinance as yf
+except ImportError:  # chạy được cả khi chưa cài yfinance
+    yf = None
+
 DATA_FILE = Path(__file__).parent / "mxv_ky_quy.csv"
 MAX_ROWS = 10
 HE_SO_CA_NHAN = 1.2  # KQ cá nhân = 120% KQ ban đầu; doanh nghiệp = 100%
@@ -45,6 +50,9 @@ st.markdown(f"""
 .tag {{display: inline-block; padding: .1rem .55rem; border-radius: 10px; font-size: .78rem;
        font-weight: 600; background: #EEF2FA; color: {NAVY};}}
 div[data-testid="stSidebar"] {{background: #F4F6FB;}}
+.src {{color: #6B7A99; font-size: .75rem;}}
+.pcard .k {{color:#6B7A99;font-size:.78rem}} .pcard .v {{font-weight:700;color:{NAVY}}}
+@media (max-width: 640px) {{ .hero h1 {{font-size: 1.35rem;}} .status .big {{font-size: 2rem;}} .card .val {{font-size: 1.15rem;}} .block-container {{padding-left: .8rem; padding-right: .8rem;}} }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -102,6 +110,12 @@ with st.sidebar:
         nguong_cam = st.number_input("🟠 Cảnh báo CAM khi dưới", value=80.0, step=5.0) / 100
         nguong_do = st.number_input("🔴 Cảnh báo ĐỎ khi dưới", value=60.0, step=5.0) / 100
         nguong_chay = st.number_input("⚫ CHÁY TK (bị cắt) khi dưới", value=50.0, step=5.0) / 100
+    with st.expander("🔄 Giá thị trường tự động", expanded=True):
+        gia_tu_dong = st.toggle("Tự lấy giá thị trường", value=True)
+        chu_ky = st.selectbox("Cập nhật mỗi", [30, 60, 120, 300], index=1,
+                              format_func=lambda s: f"{s} giây" if s < 60 else f"{s // 60} phút")
+        st.caption("Nguồn: Yahoo Finance, giá sở gốc (CBOT/COMEX/NYMEX/ICE US), trễ khoảng 10–15 phút. "
+                   "Không phải giá chính thức của MXV. Mã LME, SGX, OSE, BMDX, ICE EU vẫn nhập tay.")
     st.caption("Mức KQ & đặc tả lấy từ `mxv_ky_quy.csv`. Khi MXV đổi mức KQ, sửa cột `kq_ban_dau`.")
 
 st.markdown(
@@ -117,81 +131,141 @@ with st.container(border=True):
     loai_tk = c2.selectbox("🏷️ Loại tài khoản", ["Cá nhân", "Doanh nghiệp"])
     von = c3.number_input("💰 Vốn tài khoản (VND)", value=100_000_000, step=1_000_000, format="%d")
 
-# ---------------------------------------------------------------- 2. vị thế
+# ---------------------------------------------------------------- giá thị trường
+# Mã MXV -> (mã gốc Yahoo, hậu tố sở). Mã không có ở đây thì nhập giá tay.
+YAHOO = {
+    "ZLE": ("ZL", "CBT"), "MZL": ("ZL", "CBT"), "ZSE": ("ZS", "CBT"), "XB": ("ZS", "CBT"), "MZS": ("ZS", "CBT"),
+    "ZRE": ("ZR", "CBT"), "ZME": ("ZM", "CBT"), "MZM": ("ZM", "CBT"), "ZWA": ("ZW", "CBT"), "XW": ("ZW", "CBT"),
+    "MZW": ("ZW", "CBT"), "KWE": ("KE", "CBT"), "ZCE": ("ZC", "CBT"), "XC": ("ZC", "CBT"), "MZC": ("ZC", "CBT"),
+    "SIE": ("SI", "CMX"), "MQI": ("SI", "CMX"), "SIL": ("SI", "CMX"), "SI5CO": ("SI", "CMX"),
+    "PLE": ("PL", "NYM"), "PL1NY": ("PL", "NYM"),
+    "CPE": ("HG", "CMX"), "MQC": ("HG", "CMX"), "MHG": ("HG", "CMX"), "CP2CO": ("HG", "CMX"),
+    "ALI": ("ALI", "CMX"),
+    "CTE": ("CT", "NYB"), "CCE": ("CC", "NYB"), "KCE": ("KC", "NYB"), "SBE": ("SB", "NYB"),
+}
+MA_THANG = "FGHJKMNQUVXZ"
+
+
+@st.cache_data(ttl=25, show_spinner=False)
+def lay_gia(ma: str, ky_han: str):
+    """Trả về (giá, mã Yahoo, giờ) cho đúng kỳ hạn; không có thì lấy HĐ gần nhất (=F); lỗi thì None."""
+    if yf is None or ma not in YAHOO:
+        return None
+    goc, so = YAHOO[ma]
+    thu = []
+    if "/" in ky_han:
+        m, y = ky_han.split("/")
+        thu.append(f"{goc}{MA_THANG[int(m) - 1]}{y[-2:]}.{so}")
+    thu.append(f"{goc}=F")
+    for ticker in thu:
+        try:
+            h = yf.Ticker(ticker).history(period="5d", interval="5m")
+            if h.empty:
+                h = yf.Ticker(ticker).history(period="1mo")
+            if not h.empty:
+                gio = h.index[-1].tz_convert("Asia/Ho_Chi_Minh").strftime("%H:%M %d/%m")
+                return float(h["Close"].iloc[-1]), ticker, gio
+        except Exception:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- 2 & 3: vị thế + kết quả (tự chạy lại theo chu kỳ)
 if "so_dong" not in st.session_state:
     st.session_state.so_dong = 1
 
 ma_list = [""] + mxv.index.tolist()
 ten_theo_ma = lambda ma: f"{ma} – {mxv.at[ma, 'ten_hang_hoa']}" if ma else "— chọn mã —"
-TY_LE_COT = [2.2, 1.2, 1.3, 0.8, 1.2, 1.2]
-
-vi_the = []
-with st.container(border=True):
-    h1, h2 = st.columns([4, 2])
-    with h1:
-        section("2. Vị thế đang mở")
-    with h2:
-        b1, b2 = st.columns(2)
-        if b1.button("➕ Thêm", width="stretch", disabled=st.session_state.so_dong >= MAX_ROWS):
-            st.session_state.so_dong += 1
-            st.rerun()
-        if b2.button("➖ Bớt", width="stretch", disabled=st.session_state.so_dong <= 1):
-            st.session_state.so_dong -= 1
-            st.rerun()
-
-    header = st.columns(TY_LE_COT)
-    for col, txt in zip(header, ["Mã HĐ", "Kỳ hạn HĐ", "Mua / Bán", "Số lot", "Giá vào", "Giá thị trường"]):
-        col.markdown(f'<span class="rowlbl">{txt}</span>', unsafe_allow_html=True)
-
-    for i in range(st.session_state.so_dong):
-        cols = st.columns(TY_LE_COT)
-        ma = cols[0].selectbox("Mã HĐ", ma_list, key=f"ma_{i}", format_func=ten_theo_ma, label_visibility="collapsed")
-        ky_han_opts = ky_han_kha_dung(mxv.at[ma, "thang_dao_han"]) if ma else []
-        ky_han = cols[1].selectbox("Kỳ hạn", ky_han_opts or ["—"], key=f"kh_{ma}_{i}", label_visibility="collapsed")
-        chieu = cols[2].selectbox("Mua/Bán", ["Mua", "Bán"], key=f"cb_{i}", label_visibility="collapsed",
-                                  format_func=lambda x: "🟢 Mua" if x == "Mua" else "🔴 Bán")
-        so_lot = cols[3].number_input("Lot", min_value=0, value=1, step=1, key=f"lot_{i}", label_visibility="collapsed")
-        gia_vao = cols[4].number_input("Giá vào", value=0.0, step=0.01, format="%.4f", key=f"gv_{i}", label_visibility="collapsed")
-        gia_tt = cols[5].number_input("Giá TT", value=0.0, step=0.01, format="%.4f", key=f"gt_{i}", label_visibility="collapsed")
-        if ma:
-            vi_the.append(dict(ma=ma, ky_han=ky_han, chieu=chieu, so_lot=so_lot, gia_vao=gia_vao, gia_tt=gia_tt))
-
-# ---------------------------------------------------------------- tính toán
-rows = []
-for v in vi_the:
-    sp = mxv.loc[v["ma"]]
-    fx = ty_gia.get(sp["tien_te"], 0)
-    kq_ca_nhan = round(sp["kq_ban_dau"] * fx * HE_SO_CA_NHAN)
-    kq_lot = kq_ca_nhan if loai_tk == "Cá nhân" else round(kq_ca_nhan / HE_SO_CA_NHAN)
-    dau = -1 if v["chieu"] == "Bán" else 1
-    tick = sp["lai_lo_1_don_vi"]
-    if pd.isna(tick):
-        lai_lo, he_so_gia = None, None  # thiếu đặc tả
-    else:
-        he_so_gia = v["so_lot"] * tick * fx          # VND khi giá đi 1 đơn vị
-        lai_lo = dau * (v["gia_tt"] - v["gia_vao"]) * he_so_gia
-    rows.append({**v, "ten": sp["ten_hang_hoa"], "don_vi_gia": sp["don_vi_gia"], "dau": dau,
-                 "he_so_gia": he_so_gia, "lai_lo": lai_lo, "kq_lot": kq_lot, "kq_yc": v["so_lot"] * kq_lot})
-
-tong_lai_lo = sum(r["lai_lo"] or 0 for r in rows)
-tong_kq = sum(r["kq_yc"] for r in rows)
-ts_rong = von + tong_lai_lo
-ti_le = ts_rong / tong_kq if tong_kq else None
 
 
-def gia_cham(nguong: float, r: dict):
-    """Giá thị trường của vị thế r làm tỉ lệ chạm ngưỡng (các vị thế khác giữ nguyên giá)."""
-    if not tong_kq or not r["he_so_gia"]:
-        return None
-    return max(0.0, r["gia_tt"] + r["dau"] * (nguong * tong_kq - ts_rong) / r["he_so_gia"])
+@st.fragment(run_every=chu_ky if gia_tu_dong else None)
+def vi_the_va_ket_qua():
+    vi_the = []
+    with st.container(border=True):
+        h1, h2 = st.columns([3, 2])
+        with h1:
+            section("2. Vị thế đang mở")
+        with h2:
+            b1, b2 = st.columns(2)
+            if b1.button("➕ Thêm", width="stretch", disabled=st.session_state.so_dong >= MAX_ROWS):
+                st.session_state.so_dong += 1
+                st.rerun(scope="fragment")
+            if b2.button("➖ Bớt", width="stretch", disabled=st.session_state.so_dong <= 1):
+                st.session_state.so_dong -= 1
+                st.rerun(scope="fragment")
 
+        # mỗi vị thế là một thẻ; máy tính xếp 2 thẻ/hàng, điện thoại tự xếp dọc
+        for start in range(0, st.session_state.so_dong, 2):
+            the_cols = st.columns(2)
+            for j, i in enumerate(range(start, min(start + 2, st.session_state.so_dong))):
+                with the_cols[j].container(border=True):
+                    st.markdown(f"**Vị thế {i + 1}**")
+                    c = st.columns([1.6, 1])
+                    ma = c[0].selectbox("Mã HĐ", ma_list, key=f"ma_{i}", format_func=ten_theo_ma)
+                    ky_han_opts = ky_han_kha_dung(mxv.at[ma, "thang_dao_han"]) if ma else []
+                    ky_han = c[1].selectbox("Kỳ hạn HĐ", ky_han_opts or ["—"], key=f"kh_{ma}_{i}")
+                    c = st.columns(2)
+                    chieu = c[0].selectbox("Mua / Bán", ["Mua", "Bán"], key=f"cb_{i}",
+                                           format_func=lambda x: "🟢 Mua" if x == "Mua" else "🔴 Bán")
+                    so_lot = c[1].number_input("Số lot", min_value=0, value=1, step=1, key=f"lot_{i}")
+                    dv = f" ({mxv.at[ma, 'don_vi_gia']})" if ma and isinstance(mxv.at[ma, "don_vi_gia"], str) else ""
+                    c = st.columns(2)
+                    gia_vao = c[0].number_input(f"Giá vào{dv}", value=0.0, step=0.01, format="%.4f", key=f"gv_{i}")
 
-# ---------------------------------------------------------------- 3. kết quả
-with st.container(border=True):
-    section("3. Kết quả")
-    if not tong_kq:
-        st.info("👆 Chọn mã hợp đồng ở bảng vị thế để bắt đầu tính.")
-    else:
+                    gia = lay_gia(ma, ky_han) if (ma and gia_tu_dong) else None
+                    nhap_tay = st.session_state.get(f"tay_{i}", False)
+                    if gia and not nhap_tay:
+                        gia_tt = gia[0]
+                        c[1].markdown(
+                            f'<div style="font-size:.875rem;margin-bottom:.35rem">Giá thị trường{dv}</div>'
+                            f'<div style="font-size:1.25rem;font-weight:700;color:{NAVY}">{gia_tt:,.4f}</div>'
+                            f'<div class="src">📡 {gia[1]} · {gia[2]}</div>', unsafe_allow_html=True)
+                    else:
+                        gia_tt = c[1].number_input(f"Giá thị trường{dv}", value=0.0, step=0.01,
+                                                   format="%.4f", key=f"gt_{i}")
+                        if ma and gia_tu_dong and not gia and not nhap_tay:
+                            c[1].markdown('<div class="src">Mã này chưa lấy giá tự động được, nhập tay.</div>',
+                                          unsafe_allow_html=True)
+                    if gia:
+                        st.checkbox("Nhập giá thị trường tay", key=f"tay_{i}")
+                    if ma:
+                        vi_the.append(dict(ma=ma, ky_han=ky_han, chieu=chieu, so_lot=so_lot,
+                                           gia_vao=gia_vao, gia_tt=gia_tt, nguon=gia[1] if gia and not nhap_tay else "Nhập tay"))
+
+    # ------------------------------------------------------------ tính toán
+    rows = []
+    for v in vi_the:
+        sp = mxv.loc[v["ma"]]
+        fx = ty_gia.get(sp["tien_te"], 0)
+        kq_ca_nhan = round(sp["kq_ban_dau"] * fx * HE_SO_CA_NHAN)
+        kq_lot = kq_ca_nhan if loai_tk == "Cá nhân" else round(kq_ca_nhan / HE_SO_CA_NHAN)
+        dau = -1 if v["chieu"] == "Bán" else 1
+        tick = sp["lai_lo_1_don_vi"]
+        if pd.isna(tick):
+            lai_lo, he_so_gia = None, None  # thiếu đặc tả
+        else:
+            he_so_gia = v["so_lot"] * tick * fx          # VND khi giá đi 1 đơn vị
+            lai_lo = dau * (v["gia_tt"] - v["gia_vao"]) * he_so_gia
+        rows.append({**v, "ten": sp["ten_hang_hoa"], "don_vi_gia": sp["don_vi_gia"], "dau": dau,
+                     "he_so_gia": he_so_gia, "lai_lo": lai_lo, "kq_lot": kq_lot, "kq_yc": v["so_lot"] * kq_lot})
+
+    tong_lai_lo = sum(r["lai_lo"] or 0 for r in rows)
+    tong_kq = sum(r["kq_yc"] for r in rows)
+    ts_rong = von + tong_lai_lo
+    ti_le = ts_rong / tong_kq if tong_kq else None
+
+    def gia_cham(nguong: float, r: dict):
+        """Giá thị trường của vị thế r làm tỉ lệ chạm ngưỡng (các vị thế khác giữ nguyên giá)."""
+        if not tong_kq or not r["he_so_gia"]:
+            return None
+        return max(0.0, r["gia_tt"] + r["dau"] * (nguong * tong_kq - ts_rong) / r["he_so_gia"])
+
+    # ------------------------------------------------------------ 3. kết quả
+    with st.container(border=True):
+        section("3. Kết quả")
+        if not tong_kq:
+            st.info("👆 Chọn mã hợp đồng ở phần vị thế để bắt đầu tính.")
+            return
         if ti_le >= nguong_cam:
             trang_thai, mau, icon = "AN TOÀN", XANH, "✅"
         elif ti_le >= nguong_do:
@@ -207,7 +281,6 @@ with st.container(border=True):
                 f'<div class="status" style="background:{mau}"><div class="txt">{icon} {trang_thai}</div>'
                 f'<div class="big">{ti_le:.1%}</div><div style="opacity:.85">Tỉ lệ ký quỹ · {ten_kh}</div></div>',
                 unsafe_allow_html=True)
-            # thang đo 0–200%: màu theo ngưỡng, kim chỉ vị trí hiện tại
             pos = lambda x: min(max(x / 2, 0), 0.99) * 100
             a, b, c = pos(nguong_chay), pos(nguong_do), pos(nguong_cam)
             st.markdown(
@@ -215,8 +288,10 @@ with st.container(border=True):
                 f'{CAM} {b}% {c}%, {XANH} {c}% 100%)"><span class="pin" style="left:{pos(ti_le)}%"></span></div>'
                 f'<div style="font-size:.75rem;color:#6B7A99;display:flex;justify-content:space-between">'
                 f'<span>⚫ &lt;{nguong_chay:.0%} · 🔴 &lt;{nguong_do:.0%} · 🟠 &lt;{nguong_cam:.0%} · 🟢 an toàn</span>'
-                f'<span>0% – 200%</span></div>',
-                unsafe_allow_html=True)
+                f'<span>0% – 200%</span></div>', unsafe_allow_html=True)
+            if gia_tu_dong:
+                st.markdown(f'<div class="src">🔄 Tự cập nhật mỗi {chu_ky} giây · lần cuối '
+                            f'{pd.Timestamp.now(tz="Asia/Ho_Chi_Minh"):%H:%M:%S}</div>', unsafe_allow_html=True)
         with right:
             r1 = st.columns(3)
             card(r1[0], "Vốn tài khoản", fmt_vnd(von))
@@ -233,28 +308,32 @@ with st.container(border=True):
                  f"<span style='font-size:1rem;color:#6B7A99'>{fmt_vnd(max(0, ts_rong - tong_kq * nguong_do))}</span>")
 
         st.write("")
-        bang = pd.DataFrame([{
-            "Mã HĐ": r["ma"], "Kỳ hạn": r["ky_han"], "Tên hàng hóa": r["ten"], "Mua/Bán": r["chieu"],
-            "Lot": r["so_lot"], "Giá vào": r["gia_vao"], "Giá TT": r["gia_tt"], "Đơn vị giá": r["don_vi_gia"],
-            "Lãi/lỗ (VND)": r["lai_lo"], "KQ/lot (VND)": r["kq_lot"], "KQ yêu cầu (VND)": r["kq_yc"],
-            "🟠 Giá chạm CAM": gia_cham(nguong_cam, r), "🔴 Giá chạm ĐỎ": gia_cham(nguong_do, r),
-            "⚫ Giá CHÁY TK": gia_cham(nguong_chay, r),
-        } for r in rows])
-
-        def to_mau(v):
-            if pd.isna(v) or v == 0:
-                return ""
-            return f"color: {DO}; font-weight: 600" if v < 0 else f"color: {XANH}; font-weight: 600"
-
-        styled = (bang.style
-                  .map(to_mau, subset=["Lãi/lỗ (VND)"])
-                  .format({"Lãi/lỗ (VND)": lambda v: "Thiếu đặc tả" if pd.isna(v) else f"{v:,.0f}",
-                           "KQ/lot (VND)": "{:,.0f}", "KQ yêu cầu (VND)": "{:,.0f}",
-                           "Giá vào": "{:,.4f}", "Giá TT": "{:,.4f}",
-                           "🟠 Giá chạm CAM": "{:,.4f}", "🔴 Giá chạm ĐỎ": "{:,.4f}", "⚫ Giá CHÁY TK": "{:,.4f}"},
-                          na_rep="—"))
-        st.dataframe(styled, hide_index=True, width="stretch")
+        st.markdown("**Chi tiết từng vị thế**")
+        fmt_gia = lambda x: "—" if x is None else f"{x:,.4f}"
+        for start in range(0, len(rows), 2):
+            cols = st.columns(2)
+            for j, r in enumerate(rows[start:start + 2]):
+                ll = r["lai_lo"]
+                mau_ll = DO if (ll or 0) < 0 else XANH if (ll or 0) > 0 else NAVY
+                cols[j].markdown(
+                    f'<div class="card pcard"><div style="display:flex;justify-content:space-between">'
+                    f'<b style="color:{NAVY}">{r["ma"]} · {r["ky_han"]}</b>'
+                    f'<span class="tag">{"🟢 Mua" if r["chieu"] == "Mua" else "🔴 Bán"} {r["so_lot"]} lot</span></div>'
+                    f'<div class="src">{r["ten"]} · {r["don_vi_gia"] if isinstance(r["don_vi_gia"], str) else ""} · giá: {r["nguon"]}</div>'
+                    f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem;margin-top:.5rem">'
+                    f'<div><div class="k">Lãi/lỗ (VND)</div><div class="v" style="color:{mau_ll}">'
+                    f'{"Thiếu đặc tả" if ll is None else fmt_vnd(ll)}</div></div>'
+                    f'<div><div class="k">KQ yêu cầu (VND)</div><div class="v">{fmt_vnd(r["kq_yc"])}</div></div>'
+                    f'<div><div class="k">Giá vào → Giá TT</div><div class="v">{r["gia_vao"]:,.4f} → {r["gia_tt"]:,.4f}</div></div>'
+                    f'<div><div class="k">🟠 Giá chạm CAM</div><div class="v">{fmt_gia(gia_cham(nguong_cam, r))}</div></div>'
+                    f'<div><div class="k">🔴 Giá chạm ĐỎ</div><div class="v">{fmt_gia(gia_cham(nguong_do, r))}</div></div>'
+                    f'<div><div class="k">⚫ Giá CHÁY TK</div><div class="v">{fmt_gia(gia_cham(nguong_chay, r))}</div></div>'
+                    f'</div></div>', unsafe_allow_html=True)
+            st.write("")
         st.caption("Giá cảnh báo: tính riêng từng vị thế, các vị thế khác giữ nguyên giá hiện tại.")
+
+
+vi_the_va_ket_qua()
 
 with st.expander("📋 Bảng ký quỹ & đặc tả hợp đồng MXV"):
     st.dataframe(mxv.reset_index(), hide_index=True, width="stretch")
