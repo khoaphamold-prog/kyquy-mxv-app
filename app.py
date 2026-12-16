@@ -36,7 +36,7 @@ st.markdown(f"""
 .status {{border-radius: 14px; padding: 1.1rem 1.4rem; color: #fff; text-align: center;}}
 .status .big {{font-size: 2.4rem; font-weight: 800; line-height: 1.1;}}
 .status .txt {{font-size: 1.1rem; font-weight: 600; letter-spacing: .5px;}}
-.gauge {{position: relative; height: 16px; border-radius: 8px; margin: 1.6rem 0 .4rem 0;
+.gauge {{position: relative; height: 16px; border-radius: 8px; margin: 1rem 0 .4rem 0;
         background: linear-gradient(90deg, {DEN} 0 25%, {DO} 25% 30%, {CAM} 30% 40%, {XANH} 40% 100%);}}
 .gauge .mk {{position: absolute; top: -26px; transform: translateX(-50%); font-size: .75rem; color: #444;}}
 .gauge .pin {{position: absolute; top: -5px; width: 4px; height: 26px; background: {NAVY};
@@ -207,15 +207,15 @@ with st.container(border=True):
                 f'<div class="status" style="background:{mau}"><div class="txt">{icon} {trang_thai}</div>'
                 f'<div class="big">{ti_le:.1%}</div><div style="opacity:.85">Tỉ lệ ký quỹ · {ten_kh}</div></div>',
                 unsafe_allow_html=True)
-            # thang đo 0–200%: vạch ngưỡng và vị trí hiện tại
-            pos = lambda x: min(max(x / 2, 0), 1) * 100
+            # thang đo 0–200%: màu theo ngưỡng, kim chỉ vị trí hiện tại
+            pos = lambda x: min(max(x / 2, 0), 0.99) * 100
+            a, b, c = pos(nguong_chay), pos(nguong_do), pos(nguong_cam)
             st.markdown(
-                f'<div class="gauge">'
-                f'<span class="mk" style="left:{pos(nguong_chay)}%">{nguong_chay:.0%}</span>'
-                f'<span class="mk" style="left:{pos(nguong_do)}%">{nguong_do:.0%}</span>'
-                f'<span class="mk" style="left:{pos(nguong_cam)}%">{nguong_cam:.0%}</span>'
-                f'<span class="pin" style="left:{pos(ti_le)}%"></span></div>'
-                f'<div style="font-size:.75rem;color:#6B7A99;text-align:right">thang đo 0% – 200%</div>',
+                f'<div class="gauge" style="background: linear-gradient(90deg, {DEN} 0 {a}%, {DO} {a}% {b}%, '
+                f'{CAM} {b}% {c}%, {XANH} {c}% 100%)"><span class="pin" style="left:{pos(ti_le)}%"></span></div>'
+                f'<div style="font-size:.75rem;color:#6B7A99;display:flex;justify-content:space-between">'
+                f'<span>⚫ &lt;{nguong_chay:.0%} · 🔴 &lt;{nguong_do:.0%} · 🟠 &lt;{nguong_cam:.0%} · 🟢 an toàn</span>'
+                f'<span>0% – 200%</span></div>',
                 unsafe_allow_html=True)
         with right:
             r1 = st.columns(3)
