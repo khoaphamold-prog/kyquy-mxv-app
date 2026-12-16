@@ -97,8 +97,10 @@ with st.sidebar:
         st.caption("Nguồn: Yahoo Finance, giá sở gốc (CBOT/COMEX/NYMEX/ICE US), trễ khoảng 10–15 phút. "
                    "Không phải giá chính thức của MXV. Mã LME, SGX, OSE, BMDX, ICE EU vẫn nhập tay.")
     with st.expander("📨 Cảnh báo Telegram", expanded=False):
-        tg_bat = st.toggle("Gửi cảnh báo qua Telegram", value=False)
-        tg_chat = st.text_input("Telegram chat ID", placeholder="vd 123456789",
+        # link riêng dạng ...streamlit.app/?tg=<chat ID> sẽ tự bật cảnh báo và điền sẵn chat ID
+        tg_mac_dinh = "".join(ch for ch in st.query_params.get("tg", "") if ch.isdigit() or ch == "-")
+        tg_bat = st.toggle("Gửi cảnh báo qua Telegram", value=bool(tg_mac_dinh))
+        tg_chat = st.text_input("Telegram chat ID", value=tg_mac_dinh, placeholder="vd 123456789",
                                 help="Nhắn /start cho bot cảnh báo, rồi nhắn @userinfobot để lấy ID của bạn.")
         if not telegram_token():
             st.caption("⚠️ Chưa cài bot token (TELEGRAM_BOT_TOKEN trong Secrets của app).")
