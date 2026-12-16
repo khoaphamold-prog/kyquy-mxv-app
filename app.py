@@ -21,7 +21,7 @@ st.set_page_config(page_title="Tính tỉ lệ ký quỹ – PKD 08", page_icon=
 # ---------------------------------------------------------------- giao diện
 st.markdown(f"""
 <style>
-.block-container {{padding-top: 1.5rem; max-width: 1300px;}}
+.block-container {{padding-top: 3.2rem; max-width: 1300px;}}
 .hero {{background: linear-gradient(120deg, {NAVY} 0%, #2E5596 100%); color: #fff;
         padding: 1.4rem 1.8rem; border-radius: 14px; margin-bottom: 1.2rem;}}
 .hero h1 {{color: #fff; font-size: 1.9rem; margin: 0 0 .2rem 0; padding: 0;}}
@@ -123,7 +123,7 @@ if "so_dong" not in st.session_state:
 
 ma_list = [""] + mxv.index.tolist()
 ten_theo_ma = lambda ma: f"{ma} – {mxv.at[ma, 'ten_hang_hoa']}" if ma else "— chọn mã —"
-TY_LE_COT = [2.4, 1.2, 1, 0.9, 1.2, 1.2]
+TY_LE_COT = [2.2, 1.2, 1.3, 0.8, 1.2, 1.2]
 
 vi_the = []
 with st.container(border=True):
